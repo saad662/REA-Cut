@@ -13,7 +13,7 @@ export const en: Record<TranslationKey, string> = {
   "speech.dependencies": "Local recognition dependencies and model",
   "speech.python": "Choose Python…",
   "speech.model": "Choose model folder…",
-  "speech.setup": "Requires Apple Silicon, Python with mlx-whisper, and a local MLX Whisper folder (config.json and weights.npz or weights.safetensors). Cached small models can be reused (~459 MiB). Install/download separately if missing; this dialog never downloads.",
+  "speech.setup": "Requires a local Python environment (mlx-whisper on Apple Silicon, or faster-whisper on Windows/Linux/Intel Mac) and a local Whisper model folder (config.json plus weights.npz/weights.safetensors, or model.bin). Cached small models can be reused (~459 MiB). Install/download separately if missing; this dialog never downloads.",
   "speech.language": "Speech language",
   "speech.auto": "Auto detect",
   "speech.text": "Voiceover text",

@@ -11,7 +11,7 @@ const dictionary = {
   "speech.dependencies": "本地识别依赖与模型",
   "speech.python": "选择 Python…",
   "speech.model": "选择模型文件夹…",
-  "speech.setup": "需要 Apple Silicon、已安装 mlx-whisper 的 Python 及本地 MLX Whisper 模型（config.json 和 weights.npz 或 weights.safetensors）。可复用缓存的 small 模型，约 459 MiB。缺失时请先自行安装/下载；此处不会联网。",
+  "speech.setup": "需要本地 Python 环境（Apple Silicon 用 mlx-whisper，Windows/Linux/Intel Mac 用 faster-whisper）及本地 Whisper 模型文件夹（config.json 加 weights.npz/weights.safetensors，或 model.bin）。可复用缓存的 small 模型，约 459 MiB。缺失时请先自行安装/下载；此处不会联网。",
   "speech.language": "语音语言",
   "speech.auto": "自动检测",
   "speech.text": "配音文字",

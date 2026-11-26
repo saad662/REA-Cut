@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { findMediaTool, importAssets, probeFile, runMediaTool } from './media';
-import { LocalSpeechSetupRequired, speechSource, validateCues, type CachedSpeechModel, type SpeechDependencyCheck, type SpeechInfo, type SpeechProgress, type SpeechRequest, type SpeechResult, type SpeechSettings, type SpeechVoice } from '../src/core/speech';
+import { LocalSpeechSetupRequired, speechSource, validateCues, type CachedSpeechModel, type SpeechDependencyCheck, type SpeechEngine, type SpeechInfo, type SpeechProgress, type SpeechRequest, type SpeechResult, type SpeechSettings, type SpeechVoice } from '../src/core/speech';
 import type { Project } from '../src/core/types';
 
 // Always pass a local model directory and decoded PCM; neither the model loader nor FFmpeg can fetch URLs.
@@ -63,6 +63,56 @@ for s in r['segments']:
     emit(group)
 print(json.dumps({'cues':cues},ensure_ascii=False),flush=True)
 `;
+// Cross-platform fallback engine: CTranslate2-based Whisper, runs on Windows/Linux/Intel macOS (CPU, or CUDA if present).
+export const fasterWhisperWorker = String.raw`
+import sys, os, json, wave, socket
+os.environ['HF_HUB_OFFLINE']='1'
+os.environ['HF_HUB_DISABLE_TELEMETRY']='1'
+os.environ['TRANSFORMERS_OFFLINE']='1'
+def no_network(*args, **kwargs): raise RuntimeError('Network is disabled in local speech recognition')
+socket.socket.connect=no_network
+socket.create_connection=no_network
+import faster_whisper, ctranslate2, numpy as np
+if sys.argv[1]=='check':
+    from importlib.metadata import version
+    print(json.dumps({'version':version('faster-whisper')}),flush=True)
+    sys.exit(0)
+model, audio, language = sys.argv[1:4]
+if not os.path.isdir(model): raise RuntimeError('Local model directory is missing')
+with wave.open(audio,'rb') as f:
+    assert f.getframerate()==16000 and f.getnchannels()==1 and f.getsampwidth()==2
+    pcm=np.frombuffer(f.readframes(f.getnframes()),dtype=np.int16).astype(np.float32)/32768.0
+# Keep a short safety margin, but do not let a model timestamp a long digital-silence prefix at zero.
+active=np.flatnonzero(np.abs(pcm)>0.0001)
+if not len(active):
+    print(json.dumps({'cues':[]}),flush=True)
+    sys.exit(0)
+offset=max(0, int(active[0])-1280) if active[0]>3200 else 0
+device='cuda' if ctranslate2.get_cuda_device_count()>0 else 'cpu'
+compute_type='float16' if device=='cuda' else 'int8'
+wm=faster_whisper.WhisperModel(model,device=device,compute_type=compute_type)
+segments,info=wm.transcribe(pcm[offset:],language=None if language=='auto' else language,task='transcribe',word_timestamps=True,condition_on_previous_text=False,temperature=0)
+cues=[]
+def units(text): return sum(2 if ord(c)>0x2e80 else 1 for c in text)
+def emit(words):
+    if words and words[-1].end>words[0].start:
+        cues.append({'start':words[0].start+offset/16000,'end':words[-1].end+offset/16000,'text':''.join(w.word for w in words).strip()})
+duration=max(info.duration,1e-6)
+for s in segments:
+    words=s.words or []
+    if not words:
+        if s.end>s.start: cues.append({'start':s.start+offset/16000,'end':s.end+offset/16000,'text':s.text})
+    else:
+        group=[]
+        for w in words:
+            if group and (units(''.join(x.word for x in group)+w.word)>42 or w.end-group[0].start>5):
+                emit(group);group=[]
+            group.append(w)
+            if w.word.strip().endswith(('.', '?', '!', '。', '？', '！')): emit(group);group=[]
+        emit(group)
+    print(json.dumps({'progress':min(1,s.end/duration)}),flush=True)
+print(json.dumps({'cues':cues},ensure_ascii=False),flush=True)
+`;
 /** Only abandoned per-job temporary directories are removed at app startup. Completed WAVs are retained. */
 export async function cleanSpeechTemporaries(directory:string) {
   try { for (const entry of await readdir(directory,{withFileTypes:true})) if(entry.isDirectory()&&entry.name.startsWith('.speech-')) await rm(path.join(directory,entry.name),{recursive:true,force:true}); }
@@ -90,14 +140,14 @@ export async function speechVoices(signal?:AbortSignal):Promise<SpeechVoice[]> {
   const result=await runSpeechProcess('/usr/bin/say',['-v','?'],signal,undefined,15000);
   return result.split('\n').flatMap(line=>{const m=line.match(/^(.+?)\s+([a-z]{2,3}_[A-Z]{2})\s+#/);return m?[{name:m[1].trim(),locale:m[2]}]:[];});
 }
-const mlxSupported = () => process.platform === "darwin" && process.arch === "arm64";
+const speechEngine = (): SpeechEngine => (process.platform === "darwin" && process.arch === "arm64") ? "mlx" : "faster-whisper";
 const supportedCaches = ["small", "base", "tiny", "medium", "large-v3"] as const;
 const modelDimensions = [
   "n_mels", "n_audio_ctx", "n_audio_state", "n_audio_head", "n_audio_layer",
   "n_vocab", "n_text_ctx", "n_text_state", "n_text_head", "n_text_layer",
 ];
 
-async function modelBytes(folder: string): Promise<number> {
+async function mlxModelBytes(folder: string): Promise<number> {
   if (!path.isAbsolute(folder)) throw new Error("Choose a local MLX model folder.");
   const configFile = path.join(folder, "config.json");
   const config = await stat(configFile).catch(() => null);
@@ -114,19 +164,40 @@ async function modelBytes(folder: string): Promise<number> {
   throw new Error("The model folder needs weights.safetensors or weights.npz.");
 }
 
-export async function cachedSpeechModels(cache?: string): Promise<(CachedSpeechModel & { folder: string })[]> {
+async function fasterWhisperModelBytes(folder: string): Promise<number> {
+  if (!path.isAbsolute(folder)) throw new Error("Choose a local Whisper model folder.");
+  const configFile = path.join(folder, "config.json");
+  const config = await stat(configFile).catch(() => null);
+  if (!config?.isFile() || config.size <= 0 || config.size > 64 * 1024)
+    throw new Error("The model folder needs a readable config.json.");
+  const metadata = await readFile(configFile, "utf8").then(JSON.parse).catch(() => null);
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata))
+    throw new Error("The model config.json is invalid.");
+  const weights = await stat(path.join(folder, "model.bin")).catch(() => null);
+  if (!weights?.isFile() || weights.size <= 0) throw new Error("The model folder needs model.bin.");
+  return weights.size;
+}
+
+function modelBytes(folder: string, engine: SpeechEngine): Promise<number> {
+  return engine === "mlx" ? mlxModelBytes(folder) : fasterWhisperModelBytes(folder);
+}
+
+const cacheRepo = (engine: SpeechEngine, name: string) =>
+  engine === "mlx" ? `models--mlx-community--whisper-${name}-mlx` : `models--Systran--faster-whisper-${name}`;
+
+export async function cachedSpeechModels(engine: SpeechEngine = speechEngine(), cache?: string): Promise<(CachedSpeechModel & { folder: string })[]> {
   const hfHome = process.env.HF_HOME;
   const configured = cache ?? process.env.HF_HUB_CACHE ?? (hfHome && path.join(hfHome, "hub"));
   const root = configured && path.isAbsolute(configured) ? configured : path.join(os.homedir(), ".cache", "huggingface", "hub");
   const models: (CachedSpeechModel & { folder: string })[] = [];
   for (const name of supportedCaches) {
-    const snapshots = path.join(root, `models--mlx-community--whisper-${name}-mlx`, "snapshots");
+    const snapshots = path.join(root, cacheRepo(engine, name), "snapshots");
     const entries = await readdir(snapshots, { withFileTypes: true }).catch(() => []);
     for (const entry of entries.filter(entry => entry.isDirectory() && /^[a-f0-9]{40}$/i.test(entry.name))
       .sort((a, b) => b.name.localeCompare(a.name)).slice(0, 16)) {
       const folder = path.join(snapshots, entry.name);
       try {
-        models.push({ id: `${name}:${entry.name}`, name: `Whisper ${name} (MLX)`, folder, bytes: await modelBytes(folder) });
+        models.push({ id: `${name}:${entry.name}`, name: `Whisper ${name} (${engine === "mlx" ? "MLX" : "faster-whisper"})`, folder, bytes: await modelBytes(folder, engine) });
         break;
       } catch { /* Only complete local snapshots are offered. */ }
     }
@@ -136,7 +207,9 @@ export async function cachedSpeechModels(cache?: string): Promise<(CachedSpeechM
 
 async function localSpeechSettings(settings: SpeechSettings, cachedModel?: string): Promise<SpeechSettings> {
   const python = process.env.REACUT_SPEECH_PYTHON || settings.python;
-  const detectedPython = path.join(os.homedir(), ".venvs", "reacut-speech", "bin", "python");
+  const detectedPython = process.platform === "win32"
+    ? path.join(os.homedir(), ".venvs", "reacut-speech", "Scripts", "python.exe")
+    : path.join(os.homedir(), ".venvs", "reacut-speech", "bin", "python");
   return {
     python: python || (await access(detectedPython).then(() => detectedPython, () => undefined)),
     model: process.env.REACUT_SPEECH_MODEL || settings.model || cachedModel,
@@ -144,25 +217,27 @@ async function localSpeechSettings(settings: SpeechSettings, cachedModel?: strin
 }
 
 export async function speechInfo(settings: SpeechSettings): Promise<SpeechInfo> {
-  const cached = mlxSupported() ? await cachedSpeechModels() : [];
+  const engine = speechEngine();
+  const engineName = engine === "mlx" ? "mlx-whisper" : "faster-whisper";
+  const worker = engine === "mlx" ? whisperWorker : fasterWhisperWorker;
+  const cached = await cachedSpeechModels(engine);
   const config = await localSpeechSettings(settings, cached[0]?.folder);
   const ready = { state: "ready" } as const;
   let modelSize: number | undefined;
   const python = async (): Promise<SpeechDependencyCheck> => {
-    if (!mlxSupported()) return { state: "unsupported", detail: "MLX ASR requires Apple Silicon macOS." };
     if (!config.python || !path.isAbsolute(config.python))
-      return { state: "missing", detail: "Choose an existing Python environment with mlx-whisper installed." };
+      return { state: "missing", detail: `Choose an existing Python environment with ${engineName} installed.` };
     try {
-      const output = await runSpeechProcess(config.python, ["-I", "-B", "-c", whisperWorker, "check"], undefined, undefined, 60000);
+      const output = await runSpeechProcess(config.python, ["-I", "-B", "-c", worker, "check"], undefined, undefined, 60000);
       const version = JSON.parse(output.trim().split("\n").at(-1) ?? "{}").version;
-      if (typeof version !== "string") throw new Error("Python did not return a valid MLX runtime check.");
-      return { ...ready, detail: `mlx-whisper ${version}` };
+      if (typeof version !== "string") throw new Error("Python did not return a valid runtime check.");
+      return { ...ready, detail: `${engineName} ${version}` };
     } catch (error) { return { state: "error", detail: String(error) }; }
   };
   const model = async (): Promise<SpeechDependencyCheck> => {
-    if (!config.model) return { state: "missing", detail: "Select an already downloaded MLX Whisper model folder." };
+    if (!config.model) return { state: "missing", detail: "Select an already downloaded Whisper model folder." };
     try {
-      modelSize = await modelBytes(config.model);
+      modelSize = await modelBytes(config.model, engine);
       return ready;
     } catch (error) { return { state: "error", detail: String(error) }; }
   };
@@ -176,7 +251,7 @@ export async function speechInfo(settings: SpeechSettings): Promise<SpeechInfo> 
   ]);
   const failed = [pythonCheck, modelCheck, media].find(check => check.state !== "ready");
   return {
-    ...config, ready: !failed, error: failed?.detail, modelBytes: modelSize, voices,
+    ...config, engine, ready: !failed, error: failed?.detail, modelBytes: modelSize, voices,
     models: cached.map(({ folder: _, ...summary }) => summary), checks: { python: pythonCheck, model: modelCheck, media },
     cachedModelId: cached.find(model => model.folder === config.model)?.id,
     configured: Boolean(settings.python || settings.model),
@@ -199,16 +274,16 @@ export function generateSpeech(jobId:string,p:Project,request:SpeechRequest,sett
       if(request.mode==='asr'){
         if(!['auto','zh','en'].includes(request.language)||typeof request.source!=='string') throw new Error('Invalid recognition language/source.');
         const source=speechSource(p,request.source,request.range);
-        const models = !settings.model && !process.env.REACUT_SPEECH_MODEL && mlxSupported() ? await cachedSpeechModels() : [];
+        const engine=speechEngine();
+        const models = !settings.model && !process.env.REACUT_SPEECH_MODEL ? await cachedSpeechModels(engine) : [];
         const config=await localSpeechSettings(settings, models[0]?.folder);
-        if (!mlxSupported()) throw new Error("Local speech recognition requires Apple Silicon macOS.");
         if (!config.python || !path.isAbsolute(config.python) || !config.model) throw new LocalSpeechSetupRequired();
-        await modelBytes(config.model);
+        await modelBytes(config.model, engine);
         const probe=await probeFile(source.asset.path,signal);if(!probe.streams.some(s=>s.codec_type==='audio')) throw new Error('Source has no audio stream.');
         const before=await stat(source.asset.path);
         await runMediaTool('ffmpeg',['-v','error','-nostdin','-y','-ss',String(source.sourceIn),'-i',source.asset.path,'-t',String(source.duration),'-map','0:a:0','-vn','-ac','1','-ar','16000','-c:a','pcm_s16le',wav],3600000,1024*1024,{signal});
         report('recognize',0);let cues:unknown;
-        await runSpeechProcess(config.python,['-I','-B','-c',whisperWorker,config.model,wav,request.language],signal,line=>{
+        await runSpeechProcess(config.python,['-I','-B','-c',engine==='mlx'?whisperWorker:fasterWhisperWorker,config.model,wav,request.language],signal,line=>{
           try {const event=JSON.parse(line);if(Number.isFinite(event.progress)) report('recognize',Math.max(0,Math.min(1,event.progress)));if(event.cues) cues=event.cues;}catch{ /* Non-protocol runtime output. */ }
         },3600000);
         signal.throwIfAborted();const after=await stat(source.asset.path);if(before.size!==after.size||before.mtimeMs!==after.mtimeMs) throw new Error('Source changed during recognition.');

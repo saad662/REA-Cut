@@ -525,7 +525,7 @@ function registerIPC() {
   handle("speech-choose-dependency", async (kind: unknown) => {
     if (kind !== "python" && kind !== "model") throw new Error("Invalid dependency kind");
     const result = await dialog.showOpenDialog(window!, {
-      title: kind === "python" ? "Select local Python with mlx-whisper" : "Select local MLX Whisper model folder",
+      title: kind === "python" ? "Select local Python for speech recognition" : "Select local Whisper model folder",
       properties: kind === "python" ? ["openFile"] : ["openDirectory"],
     });
     if (!result.canceled && result.filePaths[0]) {
@@ -534,7 +534,7 @@ function registerIPC() {
     return speechInfo(speechSettings);
   });
   handle("speech-select-cached-model", async (id: unknown) => {
-    if (typeof id !== "string" || id.length > 80 || process.platform !== "darwin" || process.arch !== "arm64")
+    if (typeof id !== "string" || id.length > 80)
       throw new Error("Invalid local speech model.");
     const model = (await cachedSpeechModels()).find(entry => entry.id === id);
     if (!model) throw new Error("Cached model is unavailable. Refresh the list.");

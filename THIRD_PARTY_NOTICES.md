@@ -64,4 +64,4 @@ No Jianying / CapCut proprietary application code, libraries, fonts, templates, 
 
 ## Optional local speech (not bundled)
 
-The source integration can use an existing Apple MLX `mlx-whisper` installation (MIT) and locally converted OpenAI Whisper weights (original model/code MIT). No model or Python package is bundled or downloaded by ReaCut. macOS text to speech invokes the system `say` executable; Apple voice libraries are not copied or distributed. See [local speech setup and provenance](docs/LOCAL_SPEECH.md).
+The source integration can use an existing Apple MLX `mlx-whisper` installation (MIT) on Apple Silicon macOS, or an existing `faster-whisper` (MIT) / CTranslate2 (MIT) installation on Windows, Linux and Intel macOS, together with locally converted OpenAI Whisper weights (original model/code MIT). No model or Python package is bundled or downloaded by ReaCut. macOS text to speech invokes the system `say` executable; Apple voice libraries are not copied or distributed. See [local speech setup and provenance](docs/LOCAL_SPEECH.md).

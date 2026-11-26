@@ -14,12 +14,12 @@
 
 ## 运行条件与离线边界
 
-- ASR：Apple Silicon macOS、可访问 Metal GPU 的本地桌面会话、Python + `mlx-whisper`、FFmpeg/FFprobe，以及已经存在的 MLX Whisper 权重。当前集成不支持 Windows/Linux 的 ASR 引擎。
+- ASR：Apple Silicon macOS 使用 Python + `mlx-whisper`（需可访问 Metal GPU 的本地桌面会话）；Windows、Linux 及 Intel macOS 改用 Python + `faster-whisper`（CPU，或已安装 CUDA 版 ctranslate2 时使用 GPU）。两种引擎均需 FFmpeg/FFprobe 及已经存在的本地模型权重，应用按当前系统自动选择引擎，无需手动切换。
 - TTS：macOS `/usr/bin/say`、已可用的系统声音及 FFmpeg。不是 AI 声音克隆；Windows/Linux 显示缺失声音/不支持提示。
 - 识别最长源时长 60 分钟。输入统一在本地转为 16 kHz 单声道 PCM。先去掉开头近静音并保留 80 ms 余量，识别后补回原偏移；词级对齐结果分为短字幕并按项目帧率量化。识别与时间戳仍需人工校对；噪声、音乐和静音可能影响结果。中文可能输出繁体，不强制转换字形。
 - Python worker 固定 `HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`、关闭 Hub telemetry，并拒绝 socket 连接。模型必须是本地路径；音频数组直接传给模型，不调用云识别。媒体解码沿用 `file,pipe` 协议白名单。
 - 本轮验收机器复用了已有 `mlx-whisper 0.4.3` 和 `mlx-community/whisper-small-mlx` 缓存：权重 **481,307,592 bytes / 459.01 MiB**，snapshot `45f3915923c7a79a5a5b5a7d909d39aeb0e5630e`。没有下载或安装任何模型/引擎。
-- 自动检测仅查找仓库文档约定的 `~/.venvs/reacut-speech/bin/python`，及 Hugging Face 缓存里已经完整落盘的 tiny、base、small、medium 和 large-v3 MLX Whisper 模型。模型检查核对配置和权重文件，第一次识别时才加载权重。可使用 `HF_HUB_CACHE` 或 `HF_HOME` 指定已配置的本地缓存。
+- 自动检测仅查找仓库文档约定的 `~/.venvs/reacut-speech/bin/python`（Windows 为 `%USERPROFILE%\.venvs\reacut-speech\Scripts\python.exe`），及 Hugging Face 缓存里已经完整落盘的 tiny、base、small、medium 和 large-v3 模型（MLX 或 faster-whisper 对应仓库命名）。模型检查核对配置和权重文件，第一次识别时才加载权重。可使用 `HF_HUB_CACHE` 或 `HF_HOME` 指定已配置的本地缓存。
 - 可用 `REACUT_SPEECH_PYTHON`、`REACUT_SPEECH_MODEL` 指定绝对路径，环境变量优先于保存设置。应用的检测、配置及识别均使用本地文件。
 
 ## 首次配置（其他机器不会自带测试机的缓存）
@@ -60,7 +60,37 @@ export REACUT_SPEECH_PYTHON="$HOME/.venvs/reacut-speech/bin/python"
 export REACUT_SPEECH_MODEL="$HOME/Models/reacut-whisper-small"
 ```
 
-之后识别使用本地文件，不需要网络。提示 `No Metal device available` 时需在可访问 GPU 的本机桌面会话运行；不要关闭系统安全设置。Intel Mac、Windows 和 Linux 无此 MLX ASR 支持。
+之后识别使用本地文件，不需要网络。提示 `No Metal device available` 时需在可访问 GPU 的本机桌面会话运行；不要关闭系统安全设置。Intel Mac、Windows 和 Linux 无此 MLX ASR 支持，改用下方的 faster-whisper。
+
+### Windows / Linux / Intel Mac 的 faster-whisper ASR
+
+需要 Python（建议 3.9–3.12）。创建自己管理的环境，例如：
+
+```sh
+# Windows (PowerShell/cmd)
+python -m venv %USERPROFILE%\.venvs\reacut-speech
+%USERPROFILE%\.venvs\reacut-speech\Scripts\python.exe -m pip install faster-whisper huggingface_hub
+
+# Linux / Intel macOS
+python3 -m venv "$HOME/.venvs/reacut-speech"
+"$HOME/.venvs/reacut-speech/bin/python" -m pip install faster-whisper huggingface_hub
+```
+
+这一步需要网络并会安装 Python 依赖（`faster-whisper` 基于 CTranslate2，MIT 协议），除模型外还需要额外磁盘空间。若没有已有模型，以下**显式联网下载**命令仅取已验收的 CTranslate2 格式模型文件（`model.bin`、`config.json`、`vocabulary.txt`/`tokenizer.json`），不会读取或上传媒体：
+
+```sh
+python - <<'PYMODEL'
+from pathlib import Path
+from huggingface_hub import snapshot_download
+snapshot_download(
+    repo_id="Systran/faster-whisper-small",
+    allow_patterns=["model.bin", "config.json", "vocabulary.txt", "tokenizer.json", "vocabulary.json"],
+    local_dir=str(Path.home() / "Models" / "reacut-whisper-small"),
+)
+PYMODEL
+```
+
+应用中选择对应的 Python 可执行文件和 `...\Models\reacut-whisper-small` 模型目录，或显式设置 `REACUT_SPEECH_PYTHON` / `REACUT_SPEECH_MODEL`（用法同上文 Apple Silicon 部分）。之后识别使用本地文件，不需要网络；若系统装有支持 CUDA 的 `ctranslate2`，自动使用 GPU，否则使用 CPU（`int8` 量化）。此安装/下载步骤由用户显式选择执行；ReaCut 不会运行它们，也不会要求必须使用某个具体仓库，`Systran/faster-whisper-*` 只是一个常见的现成 CTranslate2 转换来源。
 
 ### macOS TTS
 

@@ -46,10 +46,10 @@ export function SpeechSetupControls({ setup, disabled = false }: {
   const models = info?.models ?? [];
   return <div className="speech-setup">
     <p className="small speech-path">Python: {info?.python ?? "—"}</p>
-    <p className="small speech-path">MLX Whisper: {info?.model ?? "—"}{modelSize}</p>
+    <p className="small speech-path">{info?.engine === "mlx" ? "MLX Whisper" : "Whisper model"}: {info?.model ?? "—"}{modelSize}</p>
     <ul className="speech-checks">
       {([
-        [ui("Python 与 Metal", "Python and Metal"), info?.checks?.python],
+        [info?.engine === "mlx" ? ui("Python 与 Metal", "Python and Metal") : ui("Python 与 faster-whisper", "Python and faster-whisper"), info?.checks?.python],
         [ui("本地模型文件", "Local model files"), info?.checks?.model],
         ["FFmpeg / FFprobe", info?.checks?.media],
       ] as const).map(([label, check]) => <li key={label}>
@@ -74,8 +74,8 @@ export function SpeechSetupControls({ setup, disabled = false }: {
       {ui("当前启动环境指定了 Python 或模型，优先于应用设置。", "A launch environment variable takes precedence for Python or the model.")}
     </p>}
     <p className="muted small">{ui(
-      "自动检测约定的本地 Python 环境以及 Hugging Face 的 MLX Whisper 缓存。也可以选择已安装的环境和模型文件夹。",
-      "Checks the standard local Python environment and Hugging Face's MLX Whisper cache. You can also choose an installed environment and model folder.",
+      "自动检测约定的本地 Python 环境以及 Hugging Face 的 Whisper 模型缓存。也可以选择已安装的环境和模型文件夹。",
+      "Checks the standard local Python environment and Hugging Face's Whisper model cache. You can also choose an installed environment and model folder.",
     )}</p>
   </div>;
 }

@@ -40,7 +40,21 @@ describe('speech worker boundaries',()=>{
     await writeFile(path.join(folder, 'config.json'), JSON.stringify(metadata));
     if (weight) await writeFile(path.join(folder, 'weights.npz'), 'fixture metadata only');
    }
-   expect((await cachedSpeechModels(dir)).map(model => model.id)).toEqual(['small:' + '1'.repeat(40)]);
+   expect((await cachedSpeechModels('mlx', dir)).map(model => model.id)).toEqual(['small:' + '1'.repeat(40)]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+ });
+ it('offers complete faster-whisper cache entries and skips invalid configurations and missing weights', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'reacut-speech-cache-'));
+  try {
+   for (const [model, revision, metadata, weight] of [
+    ['small', '1', {}, true], ['small', '2', [], true], ['base', '3', {}, false], ['unrelated', '4', {}, true],
+   ] as const) {
+    const folder = path.join(dir, `models--Systran--faster-whisper-${model}`, 'snapshots', revision.repeat(40));
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'config.json'), JSON.stringify(metadata));
+    if (weight) await writeFile(path.join(folder, 'model.bin'), 'fixture metadata only');
+   }
+   expect((await cachedSpeechModels('faster-whisper', dir)).map(model => model.id)).toEqual(['small:' + '1'.repeat(40)]);
   } finally { await rm(dir, { recursive: true, force: true }); }
  });
 });

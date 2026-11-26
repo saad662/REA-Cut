@@ -3,11 +3,13 @@ import { clone, createClip, createTrack, snapToFrame } from './model';
 import type { Subtitle } from './subtitles';
 import { timelineOffsetAt } from './speedCurve';
 export type SpeechLanguage = 'auto' | 'zh' | 'en';
+export type SpeechEngine = 'mlx' | 'faster-whisper';
 export interface SpeechSettings { python?: string; model?: string }
 export interface SpeechVoice { name: string; locale: string }
 export interface CachedSpeechModel { id: string; name: string; bytes: number }
 export interface SpeechDependencyCheck { state: "ready" | "missing" | "error" | "unsupported"; detail?: string }
 export interface SpeechInfo extends SpeechSettings {
+  engine: SpeechEngine;
   modelBytes?: number;
   ready: boolean;
   error?: string;
@@ -21,7 +23,7 @@ export interface SpeechInfo extends SpeechSettings {
 export interface SpeechRange { sourceIn: number; duration: number }
 export class LocalSpeechSetupRequired extends Error {
   constructor() {
-    super("Configure local MLX Whisper and Python first.");
+    super("Configure a local Python environment and Whisper model first.");
   }
 }
 export type SpeechRecognitionRequest = { mode: 'asr'; source: string; language: SpeechLanguage; range?: SpeechRange };

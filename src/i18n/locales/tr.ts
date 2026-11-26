@@ -13,7 +13,7 @@ export const tr: Record<TranslationKey, string> = {
   "speech.dependencies": "Yerel tanıma bağımlılıkları ve model",
   "speech.python": "Python seç…",
   "speech.model": "Model klasörü seç…",
-  "speech.setup": "Apple Silicon, mlx-whisper kurulu Python ve yerel MLX Whisper modeli gerekir. Önbellekteki small modeli (~459 MiB) kullanılabilir. Eksikse ayrıca kurun/indirin. Bu pencere indirme yapmaz.",
+  "speech.setup": "Yerel bir Python ortamı (Apple Silicon'da mlx-whisper, Windows/Linux/Intel Mac'te faster-whisper) ve yerel bir Whisper model klasörü gerekir. Önbellekteki small modeli (~459 MiB) kullanılabilir. Eksikse ayrıca kurun/indirin. Bu pencere indirme yapmaz.",
   "speech.language": "Konuşma dili",
   "speech.auto": "Otomatik algıla",
   "speech.text": "Seslendirme metni",
